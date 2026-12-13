@@ -441,6 +441,36 @@
     .folder-card { padding: 10px 12px; }
     .folder-icon { font-size: 22px; }
   }
+
+  /* álbum no celular: mantém capa em cima */
+  @media (max-width: 480px) {
+    .folder-card.album { flex-direction: column; align-items: stretch; padding: 0; gap: 0; }
+    .album-info { padding: 8px 10px 10px; }
+    .album-info .folder-name { font-size: 13px; }
+  }
+
+  /* ── VISUALIZADOR EM TELA CHEIA ── */
+  .modal-full {
+    position: fixed;
+    top: 20px; right: 72px;
+    width: 40px; height: 40px;
+    border: 1px solid rgba(255,255,255,.15);
+    border-radius: 50%;
+    background: rgba(255,255,255,.08);
+    color: rgba(255,255,255,.85);
+    cursor: pointer;
+    display: flex; align-items: center; justify-content: center;
+    z-index: 10;
+    backdrop-filter: blur(4px);
+  }
+  .modal-full svg { width: 18px; height: 18px; }
+  #modal-img { touch-action: pan-y pinch-zoom; }
+  body.viewer #modal { background: #000; backdrop-filter: none; }
+  body.viewer header, body.viewer #grid { display: none; }
+  @media (max-width: 768px) {
+    #modal-img { max-height: 100dvh; max-width: 100vw; }
+    .modal-info { bottom: calc(14px + env(safe-area-inset-bottom)); }
+  }
 </style>
 </head>
 <body>
@@ -464,7 +494,10 @@
 <!-- ── MODAL ── -->
 <div id="modal">
   <div class="modal-inner">
-    <button class="modal-close" onclick="closeModal()">✕</button>
+    <button class="modal-close" onclick="closeModal()" aria-label="Fechar">✕</button>
+    <button class="modal-full" id="modal-full" onclick="openFullscreen()" aria-label="Tela cheia" title="Tela cheia">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg>
+    </button>
     <button class="modal-nav prev" onclick="navModal(-1)">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="15 18 9 12 15 6"/></svg>
     </button>
@@ -500,7 +533,8 @@ let modalIdx = 0;
 // ── helpers ──────────────────────────────────────
 
 function thumb(id)  { return `https://drive.google.com/thumbnail?id=${id}&sz=w400`; }
-function full(id)   { return `https://drive.google.com/uc?export=view&id=${id}`; }
+function full(id)   { return `https://drive.google.com/thumbnail?id=${id}&sz=w2000`; }
+function orig(id)   { return `https://drive.google.com/uc?export=view&id=${id}`; }
 
 function showLoading(v) { document.getElementById('loading').style.display = v ? 'flex' : 'none'; }
 function showError(msg) {
@@ -591,6 +625,7 @@ async function goToStack(idx) {
 // ── render ───────────────────────────────────────
 
 async function renderFolder(folderId) {
+  currentFolderId = folderId;
   showLoading(true);
   showError('');
   document.getElementById('grid').innerHTML = '';
@@ -637,7 +672,7 @@ async function renderFolder(folderId) {
       overlay.innerHTML = `<span>${img.name}</span>`;
       card.appendChild(pic);
       card.appendChild(overlay);
-      card.onclick = () => openModal(idx);
+      card.onclick = () => (isPhoneInFrame() ? openViewerTab(idx) : openModal(idx));
       grid.appendChild(card);
     });
 
@@ -664,6 +699,13 @@ function openModal(idx) {
 }
 
 function closeModal() {
+  if (VIEWER) { // aberto em aba própria: volta para a galeria
+    if (history.length > 1) { history.back(); return; }
+    window.close();
+    location.href = location.pathname;
+    return;
+  }
+  if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
   document.getElementById('modal').classList.remove('open');
   document.body.style.overflow = '';
 }
@@ -681,7 +723,7 @@ function renderModal() {
   setTimeout(() => {
     img.src = full(photo.id);
     img.onload = () => img.classList.remove('fade');
-    img.onerror = () => { img.src = thumb(photo.id); img.classList.remove('fade'); };
+    img.onerror = () => { img.onerror = () => { img.src = thumb(photo.id); }; img.src = orig(photo.id); img.classList.remove('fade'); };
   }, 150);
   document.getElementById('modal-name').textContent = photo.name;
   document.getElementById('modal-counter').textContent = `${modalIdx + 1} / ${photos.length}`;
@@ -718,8 +760,67 @@ document.getElementById('modal').addEventListener('click', e => {
   if (e.target === document.getElementById('modal')) closeModal();
 });
 
+// ── tela cheia ───────────────────────────────────
+const PARAMS = new URLSearchParams(location.search);
+const VIEWER = PARAMS.has('album') && PARAMS.has('foto');
+let currentFolderId = ROOT_FOLDER_ID;
+
+function inFrame() { try { return window.self !== window.top; } catch (e) { return true; } }
+function isPhone() { return window.matchMedia('(pointer: coarse)').matches && Math.min(screen.width, screen.height) < 820; }
+function isPhoneInFrame() { return inFrame() && isPhone(); }
+
+// abre a foto numa aba própria (sai de dentro do Google Sites e ocupa a tela toda)
+function openViewerTab(idx) {
+  const url = `${location.origin}${location.pathname}?album=${encodeURIComponent(currentFolderId)}&foto=${idx}`;
+  window.open(url, '_blank', 'noopener');
+}
+
+function openFullscreen() {
+  const el = document.documentElement;
+  if (!inFrame() && el.requestFullscreen) {
+    if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
+    else el.requestFullscreen().catch(() => {});
+    return;
+  }
+  if (inFrame()) { openViewerTab(modalIdx); return; }
+  if (el.webkitRequestFullscreen) el.webkitRequestFullscreen();
+}
+
+// deslizar o dedo para trocar de foto
+(function () {
+  const m = document.getElementById('modal');
+  let x0 = null, y0 = null;
+  m.addEventListener('touchstart', e => {
+    if (e.touches.length !== 1) { x0 = null; return; }
+    x0 = e.touches[0].clientX; y0 = e.touches[0].clientY;
+  }, { passive: true });
+  m.addEventListener('touchend', e => {
+    if (x0 === null || window.visualViewport && visualViewport.scale > 1.05) { x0 = null; return; }
+    const dx = e.changedTouches[0].clientX - x0, dy = e.changedTouches[0].clientY - y0;
+    x0 = null;
+    if (Math.abs(dx) > 50 && Math.abs(dx) > Math.abs(dy) * 1.5) navModal(dx < 0 ? 1 : -1);
+    else if (dy > 90 && Math.abs(dy) > Math.abs(dx) * 1.5) closeModal();
+  }, { passive: true });
+})();
+
+async function startViewer() {
+  document.body.classList.add('viewer');
+  currentFolderId = PARAMS.get('album');
+  try {
+    const files = await listFolder(currentFolderId);
+    photos = files.filter(f => IMAGE_MIME.includes(f.mimeType));
+    const idx = Math.min(Math.max(parseInt(PARAMS.get('foto'), 10) || 0, 0), photos.length - 1);
+    if (!photos.length) { location.href = location.pathname; return; }
+    openModal(idx);
+    if (!document.documentElement.requestFullscreen) document.getElementById('modal-full').style.display = 'none';
+  } catch (e) {
+    location.href = location.pathname;
+  }
+}
+
 // ── init ─────────────────────────────────────────
-renderFolder(ROOT_FOLDER_ID);
+if (VIEWER) startViewer();
+else renderFolder(ROOT_FOLDER_ID);
 </script>
 </body>
 </html>
